@@ -3,12 +3,62 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
+import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module.js';
+import { HttpExceptionFilter } from '../src/common/filters/http-exception.filter.js';
+import cliDataSource from '../src/data-source.js';
 
 const UNKNOWN_ID = '11111111-1111-4111-8111-111111111111';
 
+const listTables = async (dataSource: DataSource) =>
+  (
+    await dataSource.query(
+      `SELECT table_name FROM information_schema.tables
+       WHERE table_schema = 'public' AND table_name <> 'migrations'
+       ORDER BY table_name`,
+    )
+  ).map((row: { table_name: string }) => row.table_name);
+
+/** Створює порожню тестову базу й проганяє міграції вперед, назад і вперед. */
+const prepareDatabase = async () => {
+  const { host, port, username, password, database } =
+    cliDataSource.options as any;
+  // Запобіжник: базу нижче видаляємо, тому це може бути лише тестова
+  if (!database.endsWith('_test')) throw new Error(`Не тестова: ${database}`);
+  const admin = new DataSource({
+    type: 'postgres',
+    host,
+    port,
+    username,
+    password,
+    database: 'postgres',
+  });
+  await admin.initialize();
+  await admin.query(`DROP DATABASE IF EXISTS "${database}"`);
+  await admin.query(`CREATE DATABASE "${database}"`);
+  // Тестові дані не шкода втратити, тому не чекаємо запису на диск
+  await admin.query(
+    `ALTER DATABASE "${database}" SET synchronous_commit = off`,
+  );
+  await admin.destroy();
+
+  await cliDataSource.initialize();
+  const applied = await cliDataSource.runMigrations();
+  const tables = await listTables(cliDataSource);
+  for (let i = 0; i < applied.length; i++) {
+    await cliDataSource.undoLastMigration();
+  }
+  const tablesAfterRevert = await listTables(cliDataSource);
+  await cliDataSource.runMigrations();
+  const drift = await cliDataSource.driver.createSchemaBuilder().log();
+  await cliDataSource.destroy();
+  return { tables, tablesAfterRevert, drift: drift.upQueries };
+};
+
 describe('Cinema API (e2e)', () => {
   let app: INestApplication<App>;
+  let dataSource: DataSource;
+  let schema: Awaited<ReturnType<typeof prepareDatabase>>;
   const api = () => request(app.getHttpServer());
 
   const createFilm = async (title = 'Film') =>
@@ -40,7 +90,8 @@ describe('Cinema API (e2e)', () => {
     return { film, hall, showing };
   };
 
-  beforeEach(async () => {
+  beforeAll(async () => {
+    schema = await prepareDatabase();
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -53,10 +104,59 @@ describe('Cinema API (e2e)', () => {
         transform: true,
       }),
     );
+    app.useGlobalFilters(new HttpExceptionFilter());
     await app.init();
+    dataSource = app.get(DataSource);
   });
 
-  afterEach(() => app.close());
+  beforeEach(() =>
+    dataSource.query(
+      'DELETE FROM bookings; DELETE FROM showings; DELETE FROM films; DELETE FROM halls',
+    ),
+  );
+
+  afterAll(() => app?.close());
+
+  describe('schema', () => {
+    it('is created and fully reverted by migrations', () => {
+      expect(schema.tables).toEqual([
+        'booking_seats',
+        'bookings',
+        'films',
+        'halls',
+        'showings',
+      ]);
+      expect(schema.tablesAfterRevert).toEqual([]);
+    });
+
+    it('matches the entities', () => expect(schema.drift).toEqual([]));
+  });
+
+  describe('errors', () => {
+    it('share one structure', async () => {
+      const { body } = await api().get('/showings?page=0').expect(400);
+      expect(body).toEqual({
+        statusCode: 400,
+        message: [expect.stringContaining('page')],
+        error: 'Bad Request',
+        path: '/showings?page=0',
+        timestamp: expect.any(String),
+      });
+      const missing = await api().get('/nowhere').expect(404);
+      expect(missing.body).toMatchObject({ statusCode: 404, path: '/nowhere' });
+      const malformed = await api()
+        .post('/films')
+        .type('json')
+        .send('{')
+        .expect(400);
+      expect(malformed.body.path).toBe('/films');
+      const huge = await api()
+        .post('/films')
+        .send({ title: 'x'.repeat(200_000) })
+        .expect(413);
+      expect(huge.body).toMatchObject({ statusCode: 413, path: '/films' });
+    });
+  });
 
   describe('films', () => {
     it('patches only the passed fields', async () => {
@@ -74,6 +174,7 @@ describe('Cinema API (e2e)', () => {
       { title: '  ' },
       { durationMinutes: '90' },
       { durationMinutes: 0 },
+      { durationMinutes: 2147483648 },
       { id: 'x' },
     ])('rejects PATCH %j', async (patch) => {
       const film = await createFilm();
@@ -122,7 +223,9 @@ describe('Cinema API (e2e)', () => {
       await add(filmA.id, '2090-01-02T01:00:00+02:00');
       await add(filmA.id, '2090-01-01T08:00:00');
 
-      const { body: all } = await api().get('/showings').expect(200);
+      const { body: page } = await api().get('/showings').expect(200);
+      const all = page.items;
+      expect(page).toEqual({ items: all, total: 8, page: 1, limit: 20 });
       expect(all.map((s: any) => s.startsAt)).toEqual([
         '2090-01-01T08:00:00.000Z',
         ...Array(5).fill('2090-01-01T10:00:00.000Z'),
@@ -142,19 +245,61 @@ describe('Cinema API (e2e)', () => {
       });
 
       const count = async (query: string) =>
-        (await api().get(`/showings?${query}`).expect(200)).body.length;
+        (await api().get(`/showings?${query}`).expect(200)).body.total;
       expect(await count(`filmId=${filmA.id}`)).toBe(3);
       expect(await count('date=2090-01-01')).toBe(7);
       expect(await count(`filmId=${filmA.id}&date=2090-01-01`)).toBe(2);
       expect(await count(`filmId=${UNKNOWN_ID}`)).toBe(0);
+      expect(await count('date=9999-12-31')).toBe(0);
+
+      const ids = async (query: string) =>
+        (await api().get(`/showings?${query}`).expect(200)).body.items.map(
+          (s: any) => s.id,
+        );
+      const allIds = all.map((s: any) => s.id);
+      expect(await ids('limit=3')).toEqual(allIds.slice(0, 3));
+      expect(await ids('limit=3&page=3')).toEqual(allIds.slice(6));
+      expect(await ids('sort=desc')).toEqual([
+        allIds[7],
+        allIds[6],
+        ...sameTimeIds,
+        allIds[0],
+      ]);
+      const { body: beyond } = await api()
+        .get(`/showings?filmId=${filmA.id}&limit=2&page=9`)
+        .expect(200);
+      expect(beyond).toEqual({ items: [], total: 3, page: 9, limit: 2 });
     });
 
-    it.each(['01-01-2090', '2090-02-30', '2090-1-1', '', '2090-01-01T10:00'])(
-      'rejects date "%s"',
-      async (date) => {
-        await api().get('/showings').query({ date }).expect(400);
-      },
-    );
+    it.each([
+      'page=0',
+      'page=-1',
+      'page=1.5',
+      'page=abc',
+      'page=',
+      'page=1e30',
+      'limit=0',
+      'limit=101',
+      'limit=2.5',
+      'limit=abc',
+      'sort=up',
+      'sort=ASC',
+      'sort=',
+      'offset=1',
+    ])('rejects ?%s', async (query) => {
+      await api().get(`/showings?${query}`).expect(400);
+    });
+
+    it.each([
+      '01-01-2090',
+      '2090-02-30',
+      '0000-01-01',
+      '2090-1-1',
+      '',
+      '2090-01-01T10:00',
+    ])('rejects date "%s"', async (date) => {
+      await api().get('/showings').query({ date }).expect(400);
+    });
 
     it.each([
       ['filmId', UNKNOWN_ID, /Фільм/],
@@ -224,6 +369,47 @@ describe('Cinema API (e2e)', () => {
       await api().delete(`/bookings/${booking.id}`).expect(404);
       expect(await bookedSeats(showing.id)).toEqual([]);
       await book(showing.id, seats).expect(201);
+    });
+
+    it('sells a seat once when requests race', async () => {
+      const { showing } = await createShowing();
+      // Протилежний порядок місць спричинив би взаємне блокування транзакцій
+      const seats = Array.from({ length: 5 }, (_, i) => ({
+        row: 1,
+        seat: i + 1,
+      }));
+      const responses = await Promise.all(
+        Array.from({ length: 10 }, (_, i) =>
+          book(showing.id, i % 2 ? seats : seats.toReversed()),
+        ),
+      );
+      expect(responses.map((r) => r.status).sort((a, b) => a - b)).toEqual([
+        201,
+        ...Array(9).fill(409),
+      ]);
+      const conflict = responses.find((r) => r.status === 409)!;
+      expect(conflict.body.message).toContain('ряд 1 місце 1');
+      expect(conflict.text).not.toMatch(/duplicate|IDX_|booking_seats/);
+      expect(await dataSource.query('SELECT 1 FROM bookings')).toHaveLength(1);
+      expect(
+        await dataSource.query('SELECT 1 FROM booking_seats'),
+      ).toHaveLength(5);
+    });
+
+    it('rejects a total price that does not fit the column', async () => {
+      const { film, hall } = await createShowing();
+      const { body: showing } = await postShowing({
+        filmId: film.id,
+        hallId: hall.id,
+        startsAt: '2090-01-01T10:00:00Z',
+        price: 2147483647,
+      }).expect(201);
+      const seats = [
+        { row: 1, seat: 1 },
+        { row: 1, seat: 2 },
+      ];
+      await book(showing.id, seats).expect(400);
+      await book(showing.id, seats.slice(1)).expect(201);
     });
 
     it('keeps bookings of different showings apart', async () => {
