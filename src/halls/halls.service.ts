@@ -1,75 +1,89 @@
-import { randomUUID } from 'node:crypto';
 import {
   ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import {
+  FOREIGN_KEY_VIOLATION,
+  isDatabaseError,
+  UNIQUE_VIOLATION,
+} from '../shared/database.js';
 import { CreateHallDto } from './dto/create-hall.dto.js';
 import { HallWithSeatsDto } from './dto/hall-with-seats.dto.js';
 import { SeatDto } from './dto/seat.dto.js';
 import { Hall } from './entities/hall.entity.js';
-import { ShowingsStoreService } from '../showings/showings-store.service.js';
 
 @Injectable()
 export class HallsService {
-  private halls: Hall[] = [];
+  constructor(
+    @InjectRepository(Hall)
+    private readonly hallsRepository: Repository<Hall>,
+  ) {}
 
-  constructor(private readonly showingsStore: ShowingsStoreService) {}
-
-  create(createHallDto: CreateHallDto): Hall {
-    if (this.halls.some((hall) => hall.name === createHallDto.name)) {
-      throw new ConflictException(
-        `Зал з назвою "${createHallDto.name}" вже існує`,
+  /** Унікальність назви гарантує обмеження в базі. */
+  async create(createHallDto: CreateHallDto): Promise<Hall> {
+    try {
+      const { id } = await this.hallsRepository.save(
+        this.hallsRepository.create(createHallDto),
       );
+      return await this.findOne(id);
+    } catch (error) {
+      if (isDatabaseError(error, UNIQUE_VIOLATION)) {
+        throw new ConflictException(
+          `Зал з назвою "${createHallDto.name}" вже існує`,
+        );
+      }
+      throw error;
     }
-    const hall: Hall = {
-      id: randomUUID(),
-      name: createHallDto.name,
-      rows: createHallDto.rows,
-      seatsPerRow: createHallDto.seatsPerRow,
-    };
-    this.halls.push(hall);
-    return hall;
   }
 
-  findAll(): Hall[] {
-    return this.halls;
+  findAll(): Promise<Hall[]> {
+    return this.hallsRepository.find({
+      order: { createdAt: 'ASC', id: 'ASC' },
+    });
   }
 
   /** Пошук без винятку: код помилки обирає той, хто викликає. */
-  findById(id: string): Hall | undefined {
-    return this.halls.find((hall) => hall.id === id);
+  findById(id: string): Promise<Hall | null> {
+    return this.hallsRepository.findOneBy({ id });
   }
 
-  findOne(id: string): Hall {
-    const hall = this.findById(id);
+  async findOne(id: string): Promise<Hall> {
+    const hall = await this.findById(id);
     if (!hall) {
       throw new NotFoundException(`Зал з id ${id} не знайдено`);
     }
     return hall;
   }
 
-  findOneWithSeats(id: string): HallWithSeatsDto {
-    const { name, rows, seatsPerRow } = this.findOne(id);
-    return { id, name, rows, seatsPerRow, seats: this.getSeats(id) };
+  async findOneWithSeats(id: string): Promise<HallWithSeatsDto> {
+    const hall = await this.findOne(id);
+    const { name, rows, seatsPerRow } = hall;
+    return { id: hall.id, name, rows, seatsPerRow, seats: this.getSeats(hall) };
   }
 
   /** Обчислює місця залу: ряд за рядом, у ряду за зростанням номера. */
-  getSeats(id: string): SeatDto[] {
-    const { rows, seatsPerRow } = this.findOne(id);
+  getSeats({ rows, seatsPerRow }: Hall): SeatDto[] {
     return Array.from({ length: rows * seatsPerRow }, (_, index) => ({
       row: Math.floor(index / seatsPerRow) + 1,
       seat: (index % seatsPerRow) + 1,
     }));
   }
 
-  remove(id: string): void {
-    this.findOne(id);
-    if (this.showingsStore.hasHall(id)) {
-      throw new ConflictException(
-        `Зал з id ${id} не можна видалити: на нього посилаються сеанси`,
-      );
+  /** Зал із сеансами не дає видалити зовнішній ключ у таблиці showings. */
+  async remove(id: string): Promise<void> {
+    await this.findOne(id);
+    try {
+      await this.hallsRepository.delete(id);
+    } catch (error) {
+      if (isDatabaseError(error, FOREIGN_KEY_VIOLATION)) {
+        throw new ConflictException(
+          `Зал з id ${id} не можна видалити: на нього посилаються сеанси`,
+        );
+      }
+      throw error;
     }
-    this.halls = this.halls.filter((hall) => hall.id !== id);
   }
 }

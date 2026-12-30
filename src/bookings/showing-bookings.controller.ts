@@ -11,9 +11,9 @@ import {
 import { ErrorResponseDto } from '../shared/error-response.dto.js';
 import { uuidParamPipe } from '../shared/uuid-param.pipe.js';
 import { BookingsService } from './bookings.service.js';
+import { BookingDto } from './dto/booking.dto.js';
 import { CreateBookingDto } from './dto/create-booking.dto.js';
 import { SeatStatusDto } from './dto/seat-status.dto.js';
-import { Booking } from './entities/booking.entity.js';
 
 /** Маршрути сеансу, що залежать від бронювань: місця та самі бронювання. */
 @ApiTags('bookings')
@@ -28,13 +28,13 @@ export class ShowingBookingsController {
   @Get('seats')
   @ApiOperation({ summary: 'Отримати місця сеансу з ознакою зайнятості' })
   @ApiOkResponse({ type: [SeatStatusDto] })
-  findSeats(@Param('id', uuidParamPipe) id: string): SeatStatusDto[] {
+  findSeats(@Param('id', uuidParamPipe) id: string): Promise<SeatStatusDto[]> {
     return this.bookingsService.findSeats(id);
   }
 
   @Post('bookings')
   @ApiOperation({ summary: 'Забронювати місця на сеанс' })
-  @ApiCreatedResponse({ type: Booking })
+  @ApiCreatedResponse({ type: BookingDto })
   @ApiBadRequestResponse({
     type: ErrorResponseDto,
     description:
@@ -47,14 +47,14 @@ export class ShowingBookingsController {
   create(
     @Param('id', uuidParamPipe) id: string,
     @Body() createBookingDto: CreateBookingDto,
-  ): Booking {
+  ): Promise<BookingDto> {
     return this.bookingsService.create(id, createBookingDto);
   }
 
   @Get('bookings')
   @ApiOperation({ summary: 'Отримати бронювання сеансу' })
-  @ApiOkResponse({ type: [Booking] })
-  findByShowing(@Param('id', uuidParamPipe) id: string): Booking[] {
+  @ApiOkResponse({ type: [BookingDto] })
+  findByShowing(@Param('id', uuidParamPipe) id: string): Promise<BookingDto[]> {
     return this.bookingsService.findByShowing(id);
   }
 }

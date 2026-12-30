@@ -16,7 +16,7 @@ import {
 import { ErrorResponseDto } from '../shared/error-response.dto.js';
 import { uuidParamPipe } from '../shared/uuid-param.pipe.js';
 import { BookingsService } from './bookings.service.js';
-import { Booking } from './entities/booking.entity.js';
+import { BookingDto } from './dto/booking.dto.js';
 
 @ApiTags('bookings')
 @Controller('bookings')
@@ -25,8 +25,8 @@ export class BookingsController {
 
   @Get()
   @ApiOperation({ summary: 'Отримати всі бронювання' })
-  @ApiOkResponse({ type: [Booking] })
-  findAll(): Booking[] {
+  @ApiOkResponse({ type: [BookingDto] })
+  findAll(): Promise<BookingDto[]> {
     return this.bookingsService.findAll();
   }
 
@@ -38,7 +38,7 @@ export class BookingsController {
     type: ErrorResponseDto,
     description: 'Бронювання не знайдено',
   })
-  remove(@Param('id', uuidParamPipe) id: string): void {
-    this.bookingsService.remove(id);
+  remove(@Param('id', uuidParamPipe) id: string): Promise<void> {
+    return this.bookingsService.remove(id);
   }
 }

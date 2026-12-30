@@ -1,19 +1,36 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { SeatDto } from '../../halls/dto/seat.dto.js';
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  JoinColumn,
+  ManyToOne,
+  OneToMany,
+  PrimaryGeneratedColumn,
+  type Relation,
+} from 'typeorm';
+import { Showing } from '../../showings/entities/showing.entity.js';
+import { BookingSeat } from './booking-seat.entity.js';
 
+@Entity('bookings')
 export class Booking {
-  @ApiProperty({ format: 'uuid' })
+  @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @ApiProperty({ format: 'uuid' })
+  @Index()
+  @Column({ name: 'showing_id', type: 'uuid' })
   showingId: string;
 
-  @ApiProperty({ type: [SeatDto] })
-  seats: SeatDto[];
-
-  @ApiProperty({
-    example: 25000,
-    description: 'Ціна сеансу, помножена на кількість місць, у копійках',
-  })
+  @Column({ name: 'total_price', type: 'integer' })
   totalPrice: number;
+
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+  createdAt: Date;
+
+  @ManyToOne(() => Showing, (showing) => showing.bookings, { nullable: false })
+  @JoinColumn({ name: 'showing_id' })
+  showing: Relation<Showing>;
+
+  @OneToMany(() => BookingSeat, (seat) => seat.booking)
+  seats: Relation<BookingSeat[]>;
 }

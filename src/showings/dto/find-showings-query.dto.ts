@@ -1,5 +1,21 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsISO8601, IsOptional, IsUUID, Matches } from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  IsEnum,
+  IsInt,
+  IsISO8601,
+  IsOptional,
+  IsUUID,
+  Matches,
+  Max,
+  Min,
+} from 'class-validator';
+import { MAX_INTEGER } from '../../shared/database.js';
+
+export enum SortOrder {
+  Asc = 'asc',
+  Desc = 'desc',
+}
 
 export class FindShowingsQueryDto {
   @ApiPropertyOptional({
@@ -23,4 +39,40 @@ export class FindShowingsQueryDto {
     { message: 'date має бути наявною календарною датою' },
   )
   date?: string;
+
+  @ApiPropertyOptional({
+    type: 'integer',
+    minimum: 1,
+    default: 1,
+    description: 'Номер сторінки',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(MAX_INTEGER)
+  page: number = 1;
+
+  @ApiPropertyOptional({
+    type: 'integer',
+    minimum: 1,
+    maximum: 100,
+    default: 20,
+    description: 'Кількість записів на сторінці',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit: number = 20;
+
+  @ApiPropertyOptional({
+    enum: SortOrder,
+    default: SortOrder.Asc,
+    description: 'Порядок за часом початку',
+  })
+  @IsOptional()
+  @IsEnum(SortOrder)
+  sort: SortOrder = SortOrder.Asc;
 }

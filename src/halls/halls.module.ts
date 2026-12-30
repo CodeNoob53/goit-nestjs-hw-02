@@ -1,10 +1,11 @@
 import { Module } from '@nestjs/common';
-import { ShowingsCoreModule } from '../showings/core.module.js';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { Hall } from './entities/hall.entity.js';
 import { HallsController } from './halls.controller.js';
 import { HallsService } from './halls.service.js';
 
 @Module({
-  imports: [ShowingsCoreModule],
+  imports: [TypeOrmModule.forFeature([Hall])],
   controllers: [HallsController],
   providers: [HallsService],
   exports: [HallsService],

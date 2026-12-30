@@ -1,61 +1,67 @@
-import { randomUUID } from 'node:crypto';
 import {
   ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { FOREIGN_KEY_VIOLATION, isDatabaseError } from '../shared/database.js';
 import { CreateFilmDto } from './dto/create-film.dto.js';
 import { UpdateFilmDto } from './dto/update-film.dto.js';
 import { Film } from './entities/film.entity.js';
-import { ShowingsStoreService } from '../showings/showings-store.service.js';
 
 @Injectable()
 export class FilmsService {
-  private films: Film[] = [];
+  constructor(
+    @InjectRepository(Film)
+    private readonly filmsRepository: Repository<Film>,
+  ) {}
 
-  constructor(private readonly showingsStore: ShowingsStoreService) {}
-
-  create(createFilmDto: CreateFilmDto): Film {
-    const film: Film = {
-      id: randomUUID(),
-      title: createFilmDto.title,
-      durationMinutes: createFilmDto.durationMinutes,
-      releaseYear: createFilmDto.releaseYear,
-    };
-    this.films.push(film);
-    return film;
+  async create(createFilmDto: CreateFilmDto): Promise<Film> {
+    const { id } = await this.filmsRepository.save(
+      this.filmsRepository.create(createFilmDto),
+    );
+    return this.findOne(id);
   }
 
-  findAll(): Film[] {
-    return this.films;
+  findAll(): Promise<Film[]> {
+    return this.filmsRepository.find({
+      order: { createdAt: 'ASC', id: 'ASC' },
+    });
   }
 
   /** Пошук без винятку: код помилки обирає той, хто викликає. */
-  findById(id: string): Film | undefined {
-    return this.films.find((film) => film.id === id);
+  findById(id: string): Promise<Film | null> {
+    return this.filmsRepository.findOneBy({ id });
   }
 
-  findOne(id: string): Film {
-    const film = this.findById(id);
+  async findOne(id: string): Promise<Film> {
+    const film = await this.findById(id);
     if (!film) {
       throw new NotFoundException(`Фільм з id ${id} не знайдено`);
     }
     return film;
   }
 
-  update(id: string, updateFilmDto: UpdateFilmDto): Film {
-    const film = this.findOne(id);
-    Object.assign(film, updateFilmDto);
-    return film;
+  async update(id: string, updateFilmDto: UpdateFilmDto): Promise<Film> {
+    const film = await this.findOne(id);
+    return this.filmsRepository.save(
+      this.filmsRepository.merge(film, updateFilmDto),
+    );
   }
 
-  remove(id: string): void {
-    this.findOne(id);
-    if (this.showingsStore.hasFilm(id)) {
-      throw new ConflictException(
-        `Фільм з id ${id} не можна видалити: на нього посилаються сеанси`,
-      );
+  /** Фільм із сеансами не дає видалити зовнішній ключ у таблиці showings. */
+  async remove(id: string): Promise<void> {
+    await this.findOne(id);
+    try {
+      await this.filmsRepository.delete(id);
+    } catch (error) {
+      if (isDatabaseError(error, FOREIGN_KEY_VIOLATION)) {
+        throw new ConflictException(
+          `Фільм з id ${id} не можна видалити: на нього посилаються сеанси`,
+        );
+      }
+      throw error;
     }
-    this.films = this.films.filter((film) => film.id !== id);
   }
 }

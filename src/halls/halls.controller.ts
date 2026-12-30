@@ -41,14 +41,14 @@ export class HallsController {
     type: ErrorResponseDto,
     description: 'Зал з такою назвою вже існує',
   })
-  create(@Body() createHallDto: CreateHallDto): Hall {
+  create(@Body() createHallDto: CreateHallDto): Promise<Hall> {
     return this.hallsService.create(createHallDto);
   }
 
   @Get()
   @ApiOperation({ summary: 'Отримати всі зали' })
   @ApiOkResponse({ type: [Hall] })
-  findAll(): Hall[] {
+  findAll(): Promise<Hall[]> {
     return this.hallsService.findAll();
   }
 
@@ -59,7 +59,7 @@ export class HallsController {
     type: ErrorResponseDto,
     description: 'Зал не знайдено',
   })
-  findOne(@Param('id', uuidParamPipe) id: string): HallWithSeatsDto {
+  findOne(@Param('id', uuidParamPipe) id: string): Promise<HallWithSeatsDto> {
     return this.hallsService.findOneWithSeats(id);
   }
 
@@ -75,7 +75,7 @@ export class HallsController {
     type: ErrorResponseDto,
     description: 'На зал посилається хоча б один сеанс',
   })
-  remove(@Param('id', uuidParamPipe) id: string): void {
-    this.hallsService.remove(id);
+  remove(@Param('id', uuidParamPipe) id: string): Promise<void> {
+    return this.hallsService.remove(id);
   }
 }

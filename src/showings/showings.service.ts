@@ -1,70 +1,94 @@
-import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
 import { FilmsService } from '../films/films.service.js';
 import { HallsService } from '../halls/halls.service.js';
 import { CreateShowingDto } from './dto/create-showing.dto.js';
-import { FindShowingsQueryDto } from './dto/find-showings-query.dto.js';
+import {
+  FindShowingsQueryDto,
+  SortOrder,
+} from './dto/find-showings-query.dto.js';
 import { ShowingDetailsDto } from './dto/showing-details.dto.js';
+import { ShowingsPageDto } from './dto/showings-page.dto.js';
 import { Showing } from './entities/showing.entity.js';
-import { ShowingsStoreService } from './showings-store.service.js';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class ShowingsService {
   constructor(
-    private readonly showingsStore: ShowingsStoreService,
+    @InjectRepository(Showing)
+    private readonly showingsRepository: Repository<Showing>,
     private readonly filmsService: FilmsService,
     private readonly hallsService: HallsService,
   ) {}
 
-  create(createShowingDto: CreateShowingDto): Showing {
-    if (!this.filmsService.findById(createShowingDto.filmId)) {
-      throw new BadRequestException(
-        `Фільм з id ${createShowingDto.filmId} не знайдено`,
-      );
+  async create(createShowingDto: CreateShowingDto): Promise<Showing> {
+    const { filmId, hallId, price } = createShowingDto;
+    if (!(await this.filmsService.findById(filmId))) {
+      throw new BadRequestException(`Фільм з id ${filmId} не знайдено`);
     }
-    if (!this.hallsService.findById(createShowingDto.hallId)) {
-      throw new BadRequestException(
-        `Зал з id ${createShowingDto.hallId} не знайдено`,
-      );
+    if (!(await this.hallsService.findById(hallId))) {
+      throw new BadRequestException(`Зал з id ${hallId} не знайдено`);
     }
-    const showing: Showing = {
-      id: randomUUID(),
-      filmId: createShowingDto.filmId,
-      hallId: createShowingDto.hallId,
-      startsAt: this.parseFutureDate(createShowingDto.startsAt).toISOString(),
-      price: createShowingDto.price,
+    const startsAt = this.parseFutureDate(createShowingDto.startsAt);
+    return this.showingsRepository.save(
+      this.showingsRepository.create({ filmId, hallId, startsAt, price }),
+    );
+  }
+
+  async findAll(query: FindShowingsQueryDto): Promise<ShowingsPageDto> {
+    const { filmId, date, page, limit, sort } = query;
+    const builder = this.showingsRepository
+      .createQueryBuilder('showing')
+      .innerJoinAndSelect('showing.film', 'film')
+      .innerJoinAndSelect('showing.hall', 'hall');
+
+    if (filmId) {
+      builder.andWhere('showing.filmId = :filmId', { filmId });
+    }
+    if (date) {
+      const dayStart = new Date(`${date}T00:00:00.000Z`);
+      const dayEnd = new Date(dayStart.getTime() + DAY_MS);
+      builder
+        .andWhere('showing.startsAt >= :dayStart', { dayStart })
+        .andWhere('showing.startsAt < :dayEnd', { dayEnd });
+    }
+
+    // Обидва зв'язки «багато до одного» не множать рядки, тому вистачає LIMIT
+    const [showings, total] = await builder
+      .orderBy('showing.startsAt', sort === SortOrder.Desc ? 'DESC' : 'ASC')
+      .addOrderBy('showing.id', 'ASC')
+      .offset((page - 1) * limit)
+      .limit(limit)
+      .getManyAndCount();
+
+    return {
+      items: showings.map((showing) => this.toDetails(showing)),
+      total,
+      page,
+      limit,
     };
-    this.showingsStore.add(showing);
-    return showing;
   }
 
-  findAll({ filmId, date }: FindShowingsQueryDto): ShowingDetailsDto[] {
-    return this.showingsStore
-      .findAll()
-      .filter((showing) => !filmId || showing.filmId === filmId)
-      .filter((showing) => !date || showing.startsAt.startsWith(date))
-      .sort(
-        (a, b) =>
-          Date.parse(a.startsAt) - Date.parse(b.startsAt) ||
-          (a.id < b.id ? -1 : 1),
-      )
-      .map((showing) => this.toDetails(showing));
-  }
-
-  findOne(id: string): Showing {
-    const showing = this.showingsStore.findById(id);
+  /** Сеанс разом із фільмом і залом. */
+  async findOne(id: string): Promise<Showing> {
+    const showing = await this.showingsRepository.findOne({
+      where: { id },
+      relations: { film: true, hall: true },
+    });
     if (!showing) {
       throw new NotFoundException(`Сеанс з id ${id} не знайдено`);
     }
     return showing;
   }
 
-  findOneDetails(id: string): ShowingDetailsDto {
-    return this.toDetails(this.findOne(id));
+  async findOneDetails(id: string): Promise<ShowingDetailsDto> {
+    return this.toDetails(await this.findOne(id));
   }
 
   /** Зводить дату до UTC, щоб сортування й фільтр не залежали від сервера. */
@@ -87,8 +111,8 @@ export class ShowingsService {
   private toDetails(showing: Showing): ShowingDetailsDto {
     return {
       id: showing.id,
-      filmTitle: this.filmsService.findOne(showing.filmId).title,
-      hallName: this.hallsService.findOne(showing.hallId).name,
+      filmTitle: showing.film.title,
+      hallName: showing.hall.name,
       startsAt: showing.startsAt,
       price: showing.price,
     };
