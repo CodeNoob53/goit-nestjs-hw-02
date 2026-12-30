@@ -1,5 +1,7 @@
-# Запити для розширення REST Client (VS Code). Виконуйте їх згори вниз
-# на щойно запущеному сервері: дані живуть у пам'яті, а назва залу унікальна.
+# Запити для розширення REST Client (VS Code). Виконуйте їх згори вниз.
+# Потрібна база із застосованими міграціями, seed необов'язковий.
+# Файл можна проходити повторно: назви залів щоразу інші, а точні кількості
+# вказано лише там, де їх не змінюють дані попередніх проходів.
 # У заголовку кожного запиту після стрілки вказано очікуваний статус.
 
 @baseUrl = http://localhost:3000
@@ -8,9 +10,6 @@
 @day2 = {{$datetime "YYYY-MM-DD" 11 d}}
 
 ################ ФІЛЬМИ ################
-
-### Фільмів ще немає: порожній масив → 200
-GET {{baseUrl}}/films
 
 ### Створити фільм → 201
 # @name createFilm
@@ -109,7 +108,7 @@ POST {{baseUrl}}/halls
 Content-Type: application/json
 
 {
-  "name": "Червона зала",
+  "name": "Червона зала {{$timestamp}}",
   "rows": 3,
   "seatsPerRow": 5
 }
@@ -120,7 +119,7 @@ POST {{baseUrl}}/halls
 Content-Type: application/json
 
 {
-  "name": "Синя зала",
+  "name": "Синя зала {{$timestamp}}",
   "rows": 2,
   "seatsPerRow": 4
 }
@@ -134,7 +133,7 @@ POST {{baseUrl}}/halls
 Content-Type: application/json
 
 {
-  "name": "Червона зала",
+  "name": "{{createHall.response.body.$.name}}",
   "rows": 10,
   "seatsPerRow": 10
 }
@@ -290,20 +289,47 @@ Content-Type: application/json
   "filmId": "{{filmId}}"
 }
 
-### Увесь розклад: 3 сеанси за часом початку → 200
+### Перша сторінка розкладу: page = 1, limit = 20 → 200
 GET {{baseUrl}}/showings
 
-### Сеанси одного фільму: 2 сеанси → 200
+### Сеанси одного фільму: total = 2 → 200
 GET {{baseUrl}}/showings?filmId={{filmId}}
 
-### Сеанси за датою: 2 сеанси → 200
+### Сеанси за датою: лише сеанси цієї доби → 200
 GET {{baseUrl}}/showings?date={{day1}}
 
-### Сеанси за фільмом і датою: 1 сеанс → 200
+### Сеанси за фільмом і датою: total = 1 → 200
 GET {{baseUrl}}/showings?filmId={{filmId}}&date={{day1}}
+
+### Друга сторінка по одному сеансу: items з 1 сеансу, total = 2 → 200
+GET {{baseUrl}}/showings?filmId={{filmId}}&page=2&limit=1
+
+### Сторінка поза межами: порожній items, total = 2 → 200
+GET {{baseUrl}}/showings?filmId={{filmId}}&page=5&limit=1
+
+### Від найпізнішого сеансу → 200
+GET {{baseUrl}}/showings?filmId={{filmId}}&sort=desc
+
+### Усі параметри разом: total = 1 → 200
+GET {{baseUrl}}/showings?filmId={{filmId}}&date={{day1}}&page=1&limit=10&sort=asc
 
 ### Дата в неправильному форматі → 400
 GET {{baseUrl}}/showings?date=20-05-2030
+
+### Номер сторінки менший за 1 → 400
+GET {{baseUrl}}/showings?page=0
+
+### Номер сторінки не є цілим числом → 400
+GET {{baseUrl}}/showings?page=abc
+
+### Розмір сторінки більший за 100 → 400
+GET {{baseUrl}}/showings?limit=101
+
+### Розмір сторінки не є цілим числом → 400
+GET {{baseUrl}}/showings?limit=2.5
+
+### Невідомий порядок сортування → 400
+GET {{baseUrl}}/showings?sort=up
 
 ### Один сеанс з назвами фільму й залу → 200
 GET {{baseUrl}}/showings/{{showingId}}
@@ -319,8 +345,8 @@ GET {{baseUrl}}/showings/{{unknownId}}/seats
 
 ################ БРОНЮВАННЯ ################
 
-### Бронювань ще немає: порожній масив → 200
-GET {{baseUrl}}/bookings
+### Бронювань сеансу ще немає: порожній масив → 200
+GET {{baseUrl}}/showings/{{showingId}}/bookings
 
 ### Забронювати два місця, totalPrice = 25000 → 201
 # @name createBooking
@@ -396,7 +422,7 @@ Content-Type: application/json
   "seats": [{ "row": 0, "seat": 1 }]
 }
 
-### Одне місце вільне, друге зайняте: не бронюється жодне → 409
+### Одне місце вільне, друге зайняте: транзакція скасовується → 409
 POST {{baseUrl}}/showings/{{showingId}}/bookings
 Content-Type: application/json
 
@@ -413,7 +439,7 @@ GET {{baseUrl}}/showings/{{showingId}}/seats
 ### Усі бронювання → 200
 GET {{baseUrl}}/bookings
 
-### Бронювання сеансу → 200
+### Бронювання сеансу: рівно одне, частини невдалого немає → 200
 GET {{baseUrl}}/showings/{{showingId}}/bookings
 
 ### Бронювання неіснуючого сеансу → 404
@@ -424,6 +450,9 @@ DELETE {{baseUrl}}/bookings/{{bookingId}}
 
 ### Скасувати вже скасоване бронювання → 404
 DELETE {{baseUrl}}/bookings/{{bookingId}}
+
+### Місця скасованого бронювання знову вільні → 200
+GET {{baseUrl}}/showings/{{showingId}}/seats
 
 ### Звільнене місце можна забронювати знову → 201
 POST {{baseUrl}}/showings/{{showingId}}/bookings
@@ -464,7 +493,7 @@ POST {{baseUrl}}/halls
 Content-Type: application/json
 
 {
-  "name": "Зал без сеансів",
+  "name": "Зал без сеансів {{$timestamp}}",
   "rows": 1,
   "seatsPerRow": 1
 }
@@ -474,3 +503,8 @@ DELETE {{baseUrl}}/halls/{{createUnusedHall.response.body.$.id}}
 
 ### Видалити неіснуючий зал → 404
 DELETE {{baseUrl}}/halls/{{unknownId}}
+
+################ СТРУКТУРА ПОМИЛКИ ################
+
+### Невідомий маршрут: та сама структура з полем path → 404
+GET {{baseUrl}}/nowhere
